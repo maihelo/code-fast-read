@@ -1,0 +1,59 @@
+[project]
+name = "code-fast-read"
+version = "0.1.0"
+description = "为阅读代码而生的 CLI：整仓/模块/文件/代码段四粒度解读引擎，可接入 Trae 等 AI 编辑器"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "code-fast-read contributors" }]
+keywords = ["code-reading", "ai", "mcp", "tree-sitter", "code-analysis"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.0",
+    "tree-sitter>=0.23",
+    "tree-sitter-python>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-java>=0.23",
+    "tree-sitter-go>=0.23",
+    "tree-sitter-c>=0.23",
+    "tree-sitter-cpp>=0.23",
+]
+
+[project.optional-dependencies]
+llm = ["httpx>=0.27"]
+mcp = ["mcp>=1.2"]
+langs-all = [
+    "tree-sitter-rust>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+    "tree-sitter-ruby>=0.23",
+    "tree-sitter-php>=0.23",
+    "tree-sitter-kotlin>=0.23",
+    "tree-sitter-swift>=0.23",
+    "tree-sitter-scala>=0.23",
+]
+
+[project.scripts]
+cfr = "code_fast_read.cli:app"
+cfr-mcp = "code_fast_read.mcp_server:main"
+
+[project.urls]
+Repository = "https://github.com/maihelo/code-fast-read"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["code_fast_read*"]
