@@ -155,6 +155,134 @@ def lang_of(path: Path) -> str | None:
     return EXT_LANG.get(path.suffix.lower())
 
 
+# ---------- 调用表达式提取（供深度调用链展开使用） ----------
+
+_CALL_NODE_TYPES = {"call", "call_expression", "method_invocation"}
+# 推导式/lambda 子树里的普通标识符不属于 callee 标识路径
+_NON_CALLEE_CONTAINERS = _CALL_NODE_TYPES | {
+    "generator_expression", "list_comprehension", "set_comprehension",
+    "dict_comprehension", "comprehension", "lambda",
+}
+_KEYWORD_CALLS = {
+    "if", "for", "while", "switch", "return", "catch", "elif", "else", "do",
+    "def", "class", "fn", "func", "function", "match", "with", "try", "print",
+}
+
+
+@dataclass
+class CallExpr:
+    """一次函数调用：被调名（最后一段标识符）、实参文本列表、所在行（1-based）。"""
+    name: str        # 最后一段标识符，如 db.query(...) -> query
+    full_name: str   # 调用书写原文首段，如 db.query
+    args: list[str]  # 顶层逗号分割的实参文本（字符串感知）
+    line: int        # 1-based 行号
+
+
+def split_args(text: str) -> list[str]:
+    """按顶层逗号分割参数文本：括号深度感知、跳过字符串字面量。"""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_str: str | None = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "\"'`":
+            in_str = ch
+            buf.append(ch)
+        elif ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return [p for p in parts if p]
+
+
+def _iter_calls_regex(text: str) -> list[CallExpr]:
+    """解析器不可用时的逐行正则兜底（精度低，仅保证可用）。"""
+    out: list[CallExpr] = []
+    pat = re.compile(r"([A-Za-z_][\w.]*)\s*\(([^()]*)\)")
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith(("#", "//", "*", "/*")):
+            continue
+        for m in pat.finditer(line):
+            nm = m.group(1).split(".")[-1]
+            if nm in _KEYWORD_CALLS:
+                continue
+            out.append(CallExpr(name=nm, full_name=m.group(1),
+                                args=split_args(m.group(2)), line=i))
+    return out
+
+
+def iter_calls(text: str, lang: str) -> list[CallExpr]:
+    """提取一段代码文本中的全部函数调用（含嵌套调用）。
+
+    通过 tree-sitter 遍历各语言的调用节点（call / call_expression /
+    method_invocation），被调名取 callee 子树中最后一个标识符（正确处理
+    a.b.c(...) 形式）；解析器不可用时回退到逐行正则近似。
+    """
+    parser = _get_parser(lang) if lang else None
+    if parser is None or lang not in NODE_KINDS:
+        return _iter_calls_regex(text)
+
+    tree = parser.parse(text.encode("utf-8"))
+    out: list[CallExpr] = []
+
+    def callee_name(node) -> str:
+        parts: list[str] = []
+
+        def collect(n):
+            if n.type in _NON_CALLEE_CONTAINERS:
+                return  # 嵌套调用与推导式不属于 callee 标识路径
+            if n.type in NAME_NODE_TYPES:
+                parts.append(n.text.decode("utf-8", "replace"))
+            for c in n.children:
+                collect(c)
+
+        for c in node.children:
+            if "argument" in c.type:
+                continue
+            collect(c)
+        return ".".join(parts) if parts else ""
+
+    def walk(node):
+        if node.type in _CALL_NODE_TYPES:
+            nm = callee_name(node)
+            args_node = next((c for c in node.children if "argument" in c.type), None)
+            args: list[str] = []
+            if args_node is not None:
+                t = args_node.text.decode("utf-8", "replace")
+                inner = t[1:-1] if t[:1] in "([{" and t[-1:] in ")]}" else t
+                args = split_args(inner)
+            if nm and nm not in _KEYWORD_CALLS:
+                out.append(CallExpr(name=nm.split(".")[-1], full_name=nm,
+                                    args=args, line=node.start_point[0] + 1))
+        for c in node.children:
+            walk(c)
+
+    walk(tree.root_node)
+    out.sort(key=lambda c: c.line)
+    return out
+
+
 def _node_name(node) -> str:
     for child in node.children:
         if child.type in NAME_NODE_TYPES:

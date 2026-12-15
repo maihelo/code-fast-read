@@ -187,10 +187,16 @@ def code(
     path: str = typer.Argument(..., help="工程内的文件相对路径，如 src/main.py"),
     start: int = typer.Option(..., "--start", "-s", help="起始行号（从 1 开始）"),
     end: int = typer.Option(..., "--end", "-e", help="结束行号（含）"),
+    max_depth: int = typer.Option(3, "--max-depth", "-d",
+                                  help="递归展开调用链的层数（默认 3；0 关闭深度展开退回普通模式）"),
     no_llm: bool = typer.Option(False, "--no-llm"),
     out: str = typer.Option(None, "--out", "-o"),
 ):
-    """4) 某段代码：作用、业务逻辑、在哪里被调用、调用目的。"""
+    """4) 某段代码：作用、业务逻辑、在哪里被调用、调用目的。
+
+    默认以片段内调用为锚点递归展开整条调用链（A→B→C→…直到系统/第三方 API），
+    并沿实参回溯参数数据源链路。
+    """
     root = _resolve_root()
     rel = _rel_path(root, path)
     if start < 1 or end < start:
@@ -198,8 +204,13 @@ def code(
         raise typer.Exit(1)
     with console.status("正在解析代码片段与调用链 ..."):
         idx = RepoIndex.build(root)
-        context = packer.pack_code(idx, rel, start, end)
-    _finish("code", context, no_llm, out)
+        if max_depth > 0:
+            context = packer.pack_code_deep(idx, rel, start, end, max_depth=max_depth)
+            granularity = "code_deep"
+        else:
+            context = packer.pack_code(idx, rel, start, end)
+            granularity = "code"
+    _finish(granularity, context, no_llm, out)
 
 
 @app.command()

@@ -71,13 +71,22 @@ def _build_server():
         return _out("file", packer.pack_file(idx, rel))
 
     @mcp.tool()
-    def explain_code(file_path: str, start_line: int, end_line: int) -> str:
-        """解读某段代码：作用、业务逻辑、在哪里被调用、调用目的。"""
+    def explain_code(file_path: str, start_line: int, end_line: int,
+                     max_depth: int = 3) -> str:
+        """深度解读某段代码：作用、业务逻辑、在哪里被调用、调用目的。
+
+        默认（max_depth=3）以代码段内调用为锚点递归展开整条调用链：
+        每个被调用的工程内函数都带出函数体与参数数据源链路，一直追到
+        系统/第三方 API 为止；不需要深挖时可传 max_depth=0 使用轻量模式。
+        """
         from pathlib import Path
 
         root = Path(_root())
         rel = file_path.replace("\\", "/")
         idx = RepoIndex.build(root)
+        if max_depth > 0:
+            context = packer.pack_code_deep(idx, rel, start_line, end_line, max_depth=max_depth)
+            return _out("code_deep", context)
         return _out("code", packer.pack_code(idx, rel, start_line, end_line))
 
     return mcp
