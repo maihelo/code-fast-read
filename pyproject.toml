@@ -1,6 +1,6 @@
 [project]
 name = "code-fast-read"
-version = "0.1.1"
+version = "0.1.2"
 description = "为阅读代码而生的 CLI：整仓/模块/文件/代码段四粒度解读引擎，可接入 Trae 等 AI 编辑器"
 readme = "README.md"
 license = "MIT"

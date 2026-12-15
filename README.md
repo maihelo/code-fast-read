@@ -85,6 +85,14 @@ cfr serve
 
 在 Trae 的 MCP 设置中添加 `{"mcpServers": {"code-fast-read": {"url": "http://127.0.0.1:8765/sse"}}}`，配置细节见上文「接入 Trae」。
 
+### 一键升级（已安装的机器）
+
+```bash
+cfr upgrade        # 自动：pip 升级 → 停旧 serve → 后台常驻重启新版 → 端口健康检查
+```
+
+无需手动杀进程，也不需要保持终端开着（serve 以脱离会话的方式常驻，日志在 `~/.code-fast-read/serve.log`）。开发模式（`pip install -e .`）安装时会自动跳过 pip 升级、只重启服务。
+
 ### 链接方式选择
 
 - **链接 Git 仓库（推荐）**：`cfr link <仓库URL>`，任何机器链接同一 URL 即可，代码无需在该机器上

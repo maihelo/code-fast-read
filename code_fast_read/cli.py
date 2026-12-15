@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import datetime as _dt
+import os
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import typer
@@ -221,6 +226,138 @@ def serve(
     """以 MCP server 方式启动，供 Trae 等 AI 编辑器接入（详见 mcp 配置）。"""
     from .mcp_server import run_server
     run_server(host=host, port=port)
+
+
+def _installed_version() -> str:
+    import importlib.metadata as _md
+    try:
+        return _md.version("code-fast-read")
+    except Exception:
+        return "未知"
+
+
+def _is_editable_install() -> bool:
+    """判断是否为开发模式安装：legacy egg-info 或 PEP 660 editable。"""
+    try:
+        import importlib.metadata as _md
+        d = _md.distribution("code-fast-read")
+        if str(getattr(d, "_path", "") or "").endswith(".egg-info"):
+            return True
+        du = d.read_text("direct_url.json")
+        return bool(du) and "editable" in du
+    except Exception:
+        return False
+
+
+def _kill_port(port: int) -> int:
+    """杀掉占用 port 端口的进程，返回被杀数量；找不到工具时报错由调用方处理。"""
+    if sys.platform == "win32":
+        out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True).stdout
+        pids = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[1].endswith(f":{port}") and "LISTENING" in line.upper():
+                pids.add(parts[-1])
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+        return len(pids)
+    r = subprocess.run(["lsof", "-t", f"-i:{port}"], capture_output=True, text=True)
+    pids = [p for p in r.stdout.split() if p.isdigit()]
+    for pid in pids:
+        os.kill(int(pid), 9)
+    return len(pids)
+
+
+def _port_open(port: int, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+@app.command()
+def upgrade(
+    host: str = typer.Option("127.0.0.1", help="重启 serve 时的监听地址"),
+    port: int = typer.Option(8765, help="重启 serve 时的端口"),
+    no_restart: bool = typer.Option(False, "--no-restart", help="只升级包，不重启 serve"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="跳过确认直接执行"),
+):
+    """一键升级 code-fast-read 并后台重启 MCP 服务（跨机器免手动操作）。
+
+    等价于依次执行：pip 升级包 → 停掉旧 serve 进程 → 以新代码后台常驻
+    重启 serve → 端口健康检查。旧进程替换与终端关闭均不影响新服务。
+    """
+    if not yes and not typer.confirm(f"将升级 code-fast-read（当前 {_installed_version()}）并重启 serve:{port}，继续？"):
+        raise typer.Exit(0)
+
+    # 1. pip 升级（开发模式安装时跳过，避免覆盖本地代码）
+    is_editable = _is_editable_install()
+    old_ver = _installed_version()
+    if is_editable:
+        mark = f"（{old_ver}，开发模式）"
+        console.print(f"[yellow][1/4] 检测到开发模式安装（pip install -e .），跳过 pip 升级[/yellow]"
+                      f"（升级代码请 git pull 后重新 pip install -e .）")
+        subprocess.run([sys.executable, "-m", "pip", "install", "mcp"], capture_output=True, text=True)
+    else:
+        with console.status(f"[1/4] pip 正在升级 code-fast-read（当前 {old_ver}）..."):
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade",
+                                "code-fast-read[mcp]"], capture_output=True, text=True)
+        if r.returncode != 0:
+            console.print(f"[red]pip 升级失败：[/red]{(r.stderr or r.stdout)[-500:]}")
+            raise typer.Exit(1)
+        r2 = subprocess.run([sys.executable, "-c",
+                             "import importlib.metadata as m; print(m.version('code-fast-read'))"],
+                            capture_output=True, text=True)
+        new_ver = r2.stdout.strip() or "未知"
+        mark = "（已是最新）" if new_ver == old_ver else f"（{old_ver} → {new_ver}）"
+        console.print(f"[green][1/4] pip 升级完成[/green] {mark}")
+
+    if no_restart:
+        console.print("[yellow]--no-restart：跳过 serve 重启。若 serve 正在运行，请手动重启以加载新代码。[/yellow]")
+        return
+
+    # 2. 停旧进程
+    with console.status(f"[2/4] 停止旧 serve 进程（端口 {port}）..."):
+        if _port_open(port):
+            try:
+                killed = _kill_port(port)
+                time.sleep(1.0)
+                if _port_open(port):
+                    console.print(f"[red]端口 {port} 仍被占用，请手动关闭（Linux: fuser -k {port}/tcp）[/red]")
+                    raise typer.Exit(1)
+                console.print(f"[green][2/4] 旧 serve 已停止[/green]（杀掉 {killed} 个进程）")
+            except FileNotFoundError:
+                console.print(f"[red]缺少 lsof/netstat 工具，请手动执行: fuser -k {port}/tcp 后重试[/red]")
+                raise typer.Exit(1)
+        else:
+            console.print("[green][2/4] 未发现运行中的旧 serve[/green]")
+
+    # 3. 后台常驻重启（子进程加载磁盘上的新代码）
+    log_path = Path.home() / ".code-fast-read" / "serve.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-m", "code_fast_read.cli", "serve", "--host", host, "--port", str(port)]
+    kwargs = dict(cwd=os.getcwd(), stdout=open(log_path, "ab"), stderr=subprocess.STDOUT)
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+    console.print(f"[green][3/4] 新 serve 已后台启动[/green]（日志: {log_path}）")
+
+    # 4. 健康检查
+    with console.status("[4/4] 健康检查 ..."):
+        for _ in range(30):
+            if _port_open(port):
+                break
+            time.sleep(0.5)
+        else:
+            console.print(f"[red]端口 {port} 未就绪，请查看日志: {log_path}[/red]")
+            raise typer.Exit(1)
+    console.print(f"[green][4/4] 服务就绪[/green] http://{host}:{port}/sse")
+    console.print(Panel.fit(
+        f"升级完成 {mark}\nTrae 端通常无需操作（SSE 会自动重连）；\n若工具列表未更新，请重启 Trae 或重连 MCP 开关。",
+        title="cfr upgrade", border_style="green"))
 
 
 if __name__ == "__main__":
