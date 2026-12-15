@@ -68,9 +68,31 @@ cfr llm-config --base-url https://api.deepseek.com/v1 --api-key sk-xxx --model d
 
 ## 跨机器使用
 
-- 链接本地路径时自动存储相对路径，`.code-fast-read.json` 可提交到 Git，随仓库走
-- 解读私有/内网工程：在任一机器 `cfr link <远程仓库URL>`，代码无需在本地
-- 多人共享同一解析服务：`cfr serve --host 0.0.0.0`，其他机器的 AI 编辑器连 `http://<IP>:8765/sse`
+### 新电脑快速搭建
+
+```bash
+# 1. 安装（接入 Trae 需带 mcp extra；更多语言解析可加 ,langs-all）
+pip install "code-fast-read[mcp]"
+
+# 2. 建一个工作目录并链接工程（cfr 从当前目录读取 .code-fast-read.json）
+mkdir D:\cfr-work && cd D:\cfr-work
+cfr link https://github.com/user/repo.git   # 远程 Git 仓库，自动 shallow clone
+cfr link D:\path\to\project                 # 或本地路径（SVN 工程只能用这种）
+
+# 3. 启动 MCP 服务，然后在 Trae 中连接
+cfr serve
+```
+
+在 Trae 的 MCP 设置中添加 `{"mcpServers": {"code-fast-read": {"url": "http://127.0.0.1:8765/sse"}}}`，配置细节见上文「接入 Trae」。
+
+### 链接方式选择
+
+- **链接 Git 仓库（推荐）**：`cfr link <仓库URL>`，任何机器链接同一 URL 即可，代码无需在该机器上
+- **随仓库走**：链接本地路径时，若目标位于链接目录之下会自动存为相对路径；把 `.code-fast-read.json` 提交到 Git，新机器 clone 后在仓库目录直接 `cfr serve`，无需再 link
+- **SVN / 非 Git 工程**：仅支持本地路径方式，新机器上重新 `cfr link <本地路径>` 一次
+- **多人共享同一解析服务**：一台机器 `cfr serve --host 0.0.0.0`，其他机器的 AI 编辑器连 `http://<IP>:8765/sse`
+
+> 提示：stdio 模式（`"command": "cfr-mcp"`）从进程工作目录读取链接文件，Trae 拉起子进程的目录不可控，可能报「未链接工程」；推荐使用上面的 SSE 模式。
 
 ## 工作原理
 
